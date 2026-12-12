@@ -1,0 +1,575 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>BLOODLINE // ARENA SHOOTER</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; user-select: none; }
+  body { background: #0a0a0c; color: #eee; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; overflow: hidden; }
+  canvas { display: block; }
+  #ui { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; }
+  .hud { position: absolute; bottom: 20px; left: 20px; display: flex; gap: 20px; background: rgba(10,10,12,0.85); padding: 15px 25px; border-left: 4px solid #e61919; border-radius: 4px; }
+  .stat { font-size: 18px; font-weight: bold; letter-spacing: 1px; }
+  .stat span { color: #ff3333; font-size: 24px; }
+  #gamepad-status { position: absolute; top: 20px; right: 20px; background: rgba(10,10,12,0.85); padding: 8px 15px; border-radius: 4px; font-size: 13px; color: #888; border: 1px solid #333; }
+  #gamepad-status.connected { color: #2ecc71; border-color: #2ecc71; }
+  #menu { position: absolute; inset: 0; background: rgba(5, 5, 7, 0.92); display: flex; flex-direction: column; align-items: center; justify-content: center; pointer-events: auto; z-index: 10; }
+  h1 { font-size: 56px; color: #e61919; text-transform: uppercase; letter-spacing: 6px; text-shadow: 0 0 20px rgba(230,25,25,0.6); margin-bottom: 10px; }
+  p.sub { color: #aaa; margin-bottom: 30px; font-size: 15px; }
+  .map-grid { display: flex; gap: 15px; margin-bottom: 30px; }
+  .map-btn { background: #18181c; border: 2px solid #333; color: #fff; padding: 18px 28px; cursor: pointer; font-size: 16px; font-weight: bold; border-radius: 6px; transition: 0.2s; }
+  .map-btn:hover, .map-btn.selected { border-color: #e61919; background: #2a1010; transform: translateY(-2px); }
+  #start-btn { background: #e61919; color: #fff; border: none; padding: 16px 50px; font-size: 22px; font-weight: bold; letter-spacing: 2px; border-radius: 6px; cursor: pointer; box-shadow: 0 0 25px rgba(230,25,25,0.5); }
+  #start-btn:hover { background: #ff2a2a; }
+  .controls-info { margin-top: 30px; color: #777; font-size: 13px; text-align: center; line-height: 1.6; }
+</style>
+</head>
+<body>
+
+<canvas id="game"></canvas>
+
+<div id="ui">
+  <div id="gamepad-status">XBOX CONTROLLER: DISCONNECTED (Press any button)</div>
+  <div class="hud" id="hud" style="display:none;">
+    <div class="stat">HP: <span id="hp-val">100</span></div>
+    <div class="stat">WEAPON: <span id="wpn-val">ASSAULT RIFLE</span></div>
+    <div class="stat">KILLS: <span id="kill-val">0</span></div>
+    <div class="stat">WAVE: <span id="wave-val">1</span></div>
+  </div>
+</div>
+
+<div id="menu">
+  <h1>BLOODLINE</h1>
+  <p class="sub">SELECT ARENA & DEPLOY</p>
+  <div class="map-grid" id="map-selector">
+    <button class="map-btn selected" data-map="0">1. SLAUGHTERHOUSE</button>
+    <button class="map-btn" data-map="1">2. BUNKER RUINS</button>
+    <button class="map-btn" data-map="2">3. TOXIC YARD</button>
+  </div>
+  <button id="start-btn">DEPLOY [START / A]</button>
+  <div class="controls-info">
+    <b>XBOX ONE CONTROLLER:</b> Left Stick: Move | Right Stick: Aim | RT: Fire | RB/Y: Switch Weapon | LT/X: Throw Grenade | D-Pad Left/Right: Select Map<br>
+    <b>KEYBOARD / MOUSE:</b> WASD: Move | Mouse: Aim | Left Click: Fire | Q / Scroll: Switch Weapon | G / Right Click: Grenade
+  </div>
+</div>
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const decalCanvas = document.createElement('canvas');
+const decalCtx = decalCanvas.getContext('2d');
+
+let W, H;
+function resize() {
+  W = canvas.width = decalCanvas.width = window.innerWidth;
+  H = canvas.height = decalCanvas.height = window.innerHeight;
+}
+window.addEventListener('resize', resize);
+resize();
+
+let gameRunning = false;
+let selectedMap = 0;
+let wave = 1;
+let kills = 0;
+let shake = 0;
+let gpIndex = null;
+let btnCooldown = 0;
+
+const MAPS = [
+  {
+    name: "Slaughterhouse", bg: "#161618", grid: "#1f1f23",
+    walls: [
+      {x: 0.2, y: 0.2, w: 0.15, h: 0.04}, {x: 0.65, y: 0.2, w: 0.15, h: 0.04},
+      {x: 0.2, y: 0.76, w: 0.15, h: 0.04}, {x: 0.65, y: 0.76, w: 0.15, h: 0.04},
+      {x: 0.45, y: 0.42, w: 0.1, h: 0.16}
+    ]
+  },
+  {
+    name: "Bunker Ruins", bg: "#181a15", grid: "#22251e",
+    walls: [
+      {x: 0.15, y: 0.15, w: 0.04, h: 0.3}, {x: 0.81, y: 0.55, w: 0.04, h: 0.3},
+      {x: 0.35, y: 0.3, w: 0.3, h: 0.04}, {x: 0.35, y: 0.66, w: 0.3, h: 0.04}
+    ]
+  },
+  {
+    name: "Toxic Yard", bg: "#14191a", grid: "#1b2324",
+    walls: [
+      {x: 0.25, y: 0.25, w: 0.08, h: 0.08}, {x: 0.67, y: 0.25, w: 0.08, h: 0.08},
+      {x: 0.25, y: 0.67, w: 0.08, h: 0.08}, {x: 0.67, y: 0.67, w: 0.08, h: 0.08},
+      {x: 0.48, y: 0.15, w: 0.04, h: 0.2}, {x: 0.48, y: 0.65, w: 0.04, h: 0.2}
+    ]
+  }
+];
+
+const WEAPONS = [
+  { name: "ASSAULT RIFLE", rate: 7, speed: 18, dmg: 26, spread: 0.08, count: 1, explosive: false, color: "#ffdd44" },
+  { name: "COMBAT SHOTGUN", rate: 32, speed: 15, dmg: 20, spread: 0.28, count: 7, explosive: false, color: "#ff9922" },
+  { name: "ROCKET LAUNCHER", rate: 55, speed: 11, dmg: 160, spread: 0.02, count: 1, explosive: true, color: "#ff3333" }
+];
+
+let player = { x: 0, y: 0, r: 16, angle: 0, hp: 100, speed: 4.5, wpn: 0, fireCd: 0, nadeCd: 0 };
+let bullets = [], grenades = [], enemies = [], particles = [], barrels = [], walls = [];
+
+const keys = {};
+const mouse = { x: W/2, y: H/2, down: false };
+window.addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if (e.code === 'KeyQ' && gameRunning) switchWeapon();
+  if (e.code === 'KeyG' && gameRunning) throwGrenade();
+});
+window.addEventListener('keyup', e => keys[e.code] = false);
+window.addEventListener('mousemove', e => { mouse.x = e.clientX; mouse.y = e.clientY; });
+window.addEventListener('mousedown', e => {
+  if (e.button === 0) mouse.down = true;
+  if (e.button === 2 && gameRunning) throwGrenade();
+});
+window.addEventListener('mouseup', e => { if (e.button === 0) mouse.down = false; });
+window.addEventListener('contextmenu', e => e.preventDefault());
+window.addEventListener('wheel', () => { if (gameRunning) switchWeapon(); });
+
+window.addEventListener("gamepadconnected", e => {
+  gpIndex = e.gamepad.index;
+  const el = document.getElementById('gamepad-status');
+  el.textContent = `XBOX CONTROLLER: CONNECTED (${e.gamepad.id.slice(0,22)})`;
+  el.classList.add('connected');
+});
+window.addEventListener("gamepaddisconnected", () => {
+  gpIndex = null;
+  const el = document.getElementById('gamepad-status');
+  el.textContent = "XBOX CONTROLLER: DISCONNECTED";
+  el.classList.remove('connected');
+});
+
+document.querySelectorAll('.map-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.map-btn').forEach(b => b.classList.remove('selected'));
+    btn.classList.add('selected');
+    selectedMap = parseInt(btn.dataset.map);
+  });
+});
+document.getElementById('start-btn').addEventListener('click', startGame);
+
+function startGame() {
+  document.getElementById('menu').style.display = 'none';
+  document.getElementById('hud').style.display = 'flex';
+  decalCtx.clearRect(0, 0, W, H);
+  player = { x: W/2, y: H/2, r: 16, angle: 0, hp: 100, speed: 4.5, wpn: 0, fireCd: 0, nadeCd: 0 };
+  bullets = []; grenades = []; enemies = []; particles = []; barrels = [];
+  wave = 1; kills = 0;
+  walls = MAPS[selectedMap].walls.map(w => ({ x: w.x * W, y: w.y * H, w: w.w * W, h: w.h * H }));
+  spawnBarrels(6);
+  spawnWave();
+  updateHUD();
+  gameRunning = true;
+}
+
+function spawnBarrels(count) {
+  for (let i = 0; i < count; i++) {
+    let bx = 100 + Math.random() * (W - 200);
+    let by = 100 + Math.random() * (H - 200);
+    if (!collidesWall(bx, by, 20)) barrels.push({ x: bx, y: by, r: 16, hp: 30 });
+  }
+}
+
+function spawnWave() {
+  let count = 5 + wave * 3;
+  for (let i = 0; i < count; i++) {
+    let edge = Math.floor(Math.random() * 4);
+    let ex = edge === 0 ? 30 : edge === 1 ? W - 30 : Math.random() * W;
+    let ey = edge === 2 ? 30 : edge === 3 ? H - 30 : Math.random() * H;
+    let isShooter = Math.random() < 0.35;
+    enemies.push({
+      x: ex, y: ey, r: 15,
+      hp: isShooter ? 60 : 80 + wave * 5,
+      speed: isShooter ? 2.1 : 2.8 + Math.random() * 0.8,
+      shooter: isShooter,
+      cd: 60 + Math.random() * 60
+    });
+  }
+}
+
+function switchWeapon() {
+  player.wpn = (player.wpn + 1) % WEAPONS.length;
+  updateHUD();
+}
+
+function throwGrenade() {
+  if (player.nadeCd > 0) return;
+  player.nadeCd = 90;
+  grenades.push({
+    x: player.x, y: player.y,
+    vx: Math.cos(player.angle) * 11,
+    vy: Math.sin(player.angle) * 11,
+    timer: 55
+  });
+}
+
+function fireWeapon() {
+  const w = WEAPONS[player.wpn];
+  if (player.fireCd > 0) return;
+  player.fireCd = w.rate;
+  shake = Math.max(shake, w.explosive ? 8 : 3);
+  for (let i = 0; i < w.count; i++) {
+    let a = player.angle + (Math.random() - 0.5) * w.spread;
+    bullets.push({
+      x: player.x + Math.cos(player.angle) * 20,
+      y: player.y + Math.sin(player.angle) * 20,
+      vx: Math.cos(a) * w.speed,
+      vy: Math.sin(a) * w.speed,
+      dmg: w.dmg,
+      explosive: w.explosive,
+      color: w.color,
+      fromPlayer: true
+    });
+  }
+}
+
+function spawnGore(x, y, amount, lethal) {
+  decalCtx.fillStyle = `rgba(${110 + Math.random()*50}, 0, 0, ${lethal ? 0.85 : 0.5})`;
+  decalCtx.beginPath();
+  decalCtx.arc(x, y, lethal ? 18 + Math.random()*18 : 6 + Math.random()*8, 0, Math.PI*2);
+  decalCtx.fill();
+
+  for (let i = 0; i < amount; i++) {
+    let a = Math.random() * Math.PI * 2;
+    let spd = (1 + Math.random() * (lethal ? 9 : 5));
+    let isGib = lethal && Math.random() < 0.25;
+    particles.push({
+      x, y,
+      vx: Math.cos(a) * spd,
+      vy: Math.sin(a) * spd,
+      r: isGib ? 4 + Math.random() * 4 : 2 + Math.random() * 3,
+      color: isGib ? "#7a0000" : (Math.random() < 0.5 ? "#d90429" : "#8d0801"),
+      life: 25 + Math.random() * 30,
+      gib: isGib
+    });
+  }
+}
+function explode(x, y, radius, maxDmg) {
+  shake = 18;
+  decalCtx.fillStyle = "rgba(15, 15, 15, 0.85)";
+  decalCtx.beginPath();
+  decalCtx.arc(x, y, radius * 0.65, 0, Math.PI*2);
+  decalCtx.fill();
+
+  for (let i = 0; i < 45; i++) {
+    let a = Math.random() * Math.PI * 2;
+    let spd = Math.random() * 10;
+    particles.push({
+      x, y, vx: Math.cos(a)*spd, vy: Math.sin(a)*spd,
+      r: 5 + Math.random() * 10,
+      color: i % 3 === 0 ? "#ffbe0b" : i % 3 === 1 ? "#fb5607" : "#333333",
+      life: 20 + Math.random() * 25, gib: false
+    });
+  }
+
+  for (let i = enemies.length - 1; i >= 0; i--) {
+    let e = enemies[i];
+    let dist = Math.hypot(e.x - x, e.y - y);
+    if (dist < radius) {
+      damageEnemy(i, maxDmg * (1 - dist / radius));
+    }
+  }
+
+  for (let i = barrels.length - 1; i >= 0; i--) {
+    let b = barrels[i];
+    if (Math.hypot(b.x - x, b.y - y) < radius) {
+      barrels.splice(i, 1);
+      explode(b.x, b.y, 160, 200);
+    }
+  }
+
+  let pDist = Math.hypot(player.x - x, player.y - y);
+  if (pDist < radius * 0.75) {
+    player.hp -= Math.round(45 * (1 - pDist / (radius * 0.75)));
+    updateHUD();
+  }
+}
+
+function damageEnemy(idx, dmg) {
+  let e = enemies[idx];
+  e.hp -= dmg;
+  spawnGore(e.x, e.y, 8, false);
+  if (e.hp <= 0) {
+    spawnGore(e.x, e.y, 35, true);
+    enemies.splice(idx, 1);
+    kills++;
+    updateHUD();
+  }
+}
+
+function collidesWall(x, y, r) {
+  if (x - r < 0 || x + r > W || y - r < 0 || y + r > H) return true;
+  for (let w of walls) {
+    let cx = Math.max(w.x, Math.min(x, w.x + w.w));
+    let cy = Math.max(w.y, Math.min(y, w.y + w.h));
+    if (Math.hypot(x - cx, y - cy) < r) return true;
+  }
+  return false;
+}
+
+function updateHUD() {
+  document.getElementById('hp-val').textContent = Math.max(0, player.hp);
+  document.getElementById('wpn-val').textContent = WEAPONS[player.wpn].name;
+  document.getElementById('kill-val').textContent = kills;
+  document.getElementById('wave-val').textContent = wave;
+}
+
+function pollGamepad() {
+  if (gpIndex === null) {
+    const gps = navigator.getGamepads();
+    for (let gp of gps) if (gp) { gpIndex = gp.index; break; }
+  }
+  if (gpIndex === null) return null;
+  const gp = navigator.getGamepads()[gpIndex];
+  if (!gp) return null;
+
+  if (btnCooldown > 0) btnCooldown--;
+
+  if (!gameRunning && btnCooldown === 0) {
+    if (gp.buttons[14]?.pressed || gp.axes[0] < -0.5) {
+      selectedMap = (selectedMap + MAPS.length - 1) % MAPS.length;
+      document.querySelectorAll('.map-btn').forEach((b, i) => b.classList.toggle('selected', i === selectedMap));
+      btnCooldown = 15;
+    }
+    if (gp.buttons[15]?.pressed || gp.axes[0] > 0.5) {
+      selectedMap = (selectedMap + 1) % MAPS.length;
+      document.querySelectorAll('.map-btn').forEach((b, i) => b.classList.toggle('selected', i === selectedMap));
+      btnCooldown = 15;
+    }
+    if (gp.buttons[0]?.pressed || gp.buttons[9]?.pressed) {
+      startGame();
+      btnCooldown = 20;
+    }
+  }
+  return gp;
+}
+
+function update() {
+  const gp = pollGamepad();
+  if (!gameRunning) return;
+
+  if (player.fireCd > 0) player.fireCd--;
+  if (player.nadeCd > 0) player.nadeCd--;
+  if (shake > 0) shake *= 0.85;
+
+  let mx = 0, my = 0;
+  if (keys['KeyW'] || keys['ArrowUp']) my -= 1;
+  if (keys['KeyS'] || keys['ArrowDown']) my += 1;
+  if (keys['KeyA'] || keys['ArrowLeft']) mx -= 1;
+  if (keys['KeyD'] || keys['ArrowRight']) mx += 1;
+
+  if (gp) {
+    if (Math.abs(gp.axes[0]) > 0.15) mx = gp.axes[0];
+    if (Math.abs(gp.axes[1]) > 0.15) my = gp.axes[1];
+
+    if (Math.hypot(gp.axes[2], gp.axes[3]) > 0.2) {
+      player.angle = Math.atan2(gp.axes[3], gp.axes[2]);
+    }
+
+    if (gp.buttons[7]?.value > 0.2 || gp.buttons[7]?.pressed) fireWeapon();
+
+    if ((gp.buttons[5]?.pressed || gp.buttons[3]?.pressed) && btnCooldown === 0) {
+      switchWeapon();
+      btnCooldown = 15;
+    }
+
+    if (gp.buttons[6]?.value > 0.2 || gp.buttons[2]?.pressed) throwGrenade();
+  }
+
+  if (!gp || Math.hypot(gp.axes[2], gp.axes[3]) <= 0.2) {
+    if (mouse.down || (!gp)) player.angle = Math.atan2(mouse.y - player.y, mouse.x - player.x);
+  }
+  if (mouse.down) fireWeapon();
+
+  let len = Math.hypot(mx, my);
+  if (len > 1) { mx /= len; my /= len; }
+  let nx = player.x + mx * player.speed;
+  let ny = player.y + my * player.speed;
+  if (!collidesWall(nx, player.y, player.r)) player.x = nx;
+  if (!collidesWall(player.x, ny, player.r)) player.y = ny;
+
+  for (let i = grenades.length - 1; i >= 0; i--) {
+    let g = grenades[i];
+    g.x += g.vx; g.y += g.vy;
+    g.vx *= 0.94; g.vy *= 0.94;
+    if (collidesWall(g.x, g.y, 6)) { g.vx *= -0.7; g.vy *= -0.7; }
+    if (--g.timer <= 0) {
+      explode(g.x, g.y, 175, 220);
+      grenades.splice(i, 1);
+    }
+  }
+
+  for (let i = bullets.length - 1; i >= 0; i--) {
+    let b = bullets[i];
+    b.x += b.vx; b.y += b.vy;
+
+    if (collidesWall(b.x, b.y, 3)) {
+      if (b.explosive) explode(b.x, b.y, 140, b.dmg);
+      bullets.splice(i, 1);
+      continue;
+    }
+
+    let hitBarrel = false;
+    for (let j = barrels.length - 1; j >= 0; j--) {
+      let bar = barrels[j];
+      if (Math.hypot(b.x - bar.x, b.y - bar.y) < bar.r + 4) {
+        bar.hp -= b.dmg;
+        if (bar.hp <= 0) {
+          barrels.splice(j, 1);
+          explode(bar.x, bar.y, 165, 210);
+        }
+        hitBarrel = true;
+        break;
+      }
+    }
+    if (hitBarrel) { bullets.splice(i, 1); continue; }
+
+    if (b.fromPlayer) {
+      for (let j = enemies.length - 1; j >= 0; j--) {
+        let e = enemies[j];
+        if (Math.hypot(b.x - e.x, b.y - e.y) < e.r + 4) {
+          if (b.explosive) explode(b.x, b.y, 140, b.dmg);
+          else damageEnemy(j, b.dmg);
+          bullets.splice(i, 1);
+          break;
+        }
+      }
+    } else {
+      if (Math.hypot(b.x - player.x, b.y - player.y) < player.r + 4) {
+        player.hp -= b.dmg;
+        spawnGore(player.x, player.y, 6, false);
+        updateHUD();
+        bullets.splice(i, 1);
+      }
+    }
+  }
+
+  for (let e of enemies) {
+    let ang = Math.atan2(player.y - e.y, player.x - e.x);
+    let dist = Math.hypot(player.x - e.x, player.y - e.y);
+
+    if (!e.shooter || dist > 260) {
+      let ex = e.x + Math.cos(ang) * e.speed;
+      let ey = e.y + Math.sin(ang) * e.speed;
+      if (!collidesWall(ex, e.y, e.r)) e.x = ex;
+      if (!collidesWall(e.x, ey, e.r)) e.y = ey;
+    }
+
+    if (e.shooter) {
+      if (--e.cd <= 0 && dist < 500) {
+        e.cd = 95;
+        bullets.push({
+          x: e.x, y: e.y,
+          vx: Math.cos(ang) * 9, vy: Math.sin(ang) * 9,
+          dmg: 12, explosive: false, color: "#ff44ff", fromPlayer: false
+        });
+      }
+    } else if (dist < e.r + player.r + 2) {
+      player.hp -= 0.4;
+      if (Math.random() < 0.2) spawnGore(player.x, player.y, 2, false);
+      updateHUD();
+    }
+  }
+
+  for (let i = particles.length - 1; i >= 0; i--) {
+    let p = particles[i];
+    p.x += p.vx; p.y += p.vy;
+    p.vx *= 0.9; p.vy *= 0.9;
+    if (--p.life <= 0) {
+      if (p.gib) {
+        decalCtx.fillStyle = p.color;
+        decalCtx.beginPath();
+        decalCtx.arc(p.x, p.y, p.r, 0, Math.PI*2);
+        decalCtx.fill();
+      }
+      particles.splice(i, 1);
+    }
+  }
+
+  if (enemies.length === 0) {
+    wave++;
+    player.hp = Math.min(100, player.hp + 25);
+    spawnBarrels(3);
+    spawnWave();
+    updateHUD();
+  }
+
+  if (player.hp <= 0) {
+    gameRunning = false;
+    document.getElementById('menu').style.display = 'flex';
+    document.querySelector('h1').textContent = "YOU DIED";
+    document.querySelector('.sub').textContent = `FINAL KILLS: ${kills} | WAVE: ${wave}`;
+  }
+}
+
+function draw() {
+  const m = MAPS[selectedMap];
+  ctx.save();
+  if (shake > 0.5) ctx.translate((Math.random()-0.5)*shake, (Math.random()-0.5)*shake);
+
+  ctx.fillStyle = m.bg;
+  ctx.fillRect(0, 0, W, H);
+  ctx.strokeStyle = m.grid;
+  ctx.lineWidth = 1;
+  for (let x = 0; x < W; x += 50) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
+  for (let y = 0; y < H; y += 50) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+
+  ctx.drawImage(decalCanvas, 0, 0);
+
+  ctx.fillStyle = "#2b2b30";
+  ctx.strokeStyle = "#444";
+  ctx.lineWidth = 2;
+  for (let w of walls) {
+    ctx.fillRect(w.x, w.y, w.w, w.h);
+    ctx.strokeRect(w.x, w.y, w.w, w.h);
+  }
+
+  for (let b of barrels) {
+    ctx.fillStyle = "#c1121f";
+    ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, Math.PI*2); ctx.fill();
+    ctx.strokeStyle = "#ffb703"; ctx.lineWidth = 2; ctx.stroke();
+  }
+
+  for (let g of grenades) {
+    ctx.fillStyle = "#52b788";
+    ctx.beginPath(); ctx.arc(g.x, g.y, 6, 0, Math.PI*2); ctx.fill();
+  }
+
+  for (let p of particles) {
+    ctx.fillStyle = p.color;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI*2); ctx.fill();
+  }
+
+  for (let e of enemies) {
+    ctx.fillStyle = e.shooter ? "#9b5de5" : "#588157";
+    ctx.beginPath(); ctx.arc(e.x, e.y, e.r, 0, Math.PI*2); ctx.fill();
+    ctx.strokeStyle = "#111"; ctx.lineWidth = 2; ctx.stroke();
+  }
+
+  if (gameRunning) {
+    ctx.strokeStyle = "rgba(255, 50, 50, 0.25)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(player.x, player.y);
+    ctx.lineTo(player.x + Math.cos(player.angle)*350, player.y + Math.sin(player.angle)*350);
+    ctx.stroke();
+
+    ctx.fillStyle = "#3a86ff";
+    ctx.beginPath(); ctx.arc(player.x, player.y, player.r, 0, Math.PI*2); ctx.fill();
+    ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; ctx.stroke();
+  }
+
+  for (let b of bullets) {
+    ctx.fillStyle = b.color;
+    ctx.beginPath(); ctx.arc(b.x, b.y, b.explosive ? 6 : 3.5, 0, Math.PI*2); ctx.fill();
+  }
+
+  ctx.restore();
+  requestAnimationFrame(() => { update(); draw(); });
+}
+
+draw();
+</script>
+</body>
+</html>
